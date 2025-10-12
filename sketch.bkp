@@ -1,0 +1,396 @@
+#include <ESP8266WiFi.h>
+#include <WiFiClientSecureBearSSL.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
+#include <Crypto.h>
+#include <AES.h>
+#include <CTR.h>
+
+// ===== WiFi & MQTT =====
+const char* ssid = "AnchorHFH";
+const char* password = "2024Mtec@hfh";
+const char* mqttServer = "206.168.3.38";
+const int mqttPort = 8883;
+
+// MQTT credentials
+const char* mqttUser = "group7mqtt";
+const char* mqttPass = "jAahZM0wDQY";
+
+// ===== Secure client and MQTT client =====
+BearSSL::WiFiClientSecure espClient;
+PubSubClient client(espClient);
+
+// ===== Keys =====
+const uint8_t aesKey[16] = {
+  0xB2, 0x78, 0x6C, 0x66, 0xAA, 0x3B, 0x61, 0x83,
+  0xB7, 0x0B, 0xFD, 0xEE, 0x6B, 0x7B, 0x5A, 0x7A
+};
+
+// CA Cert
+static const char ca_cert[] PROGMEM = R"EOF(
+-----BEGIN CERTIFICATE-----
+MIIDCTCCAfGgAwIBAgIUBQTJQjDvGK7D06U8MzyvGWZ6O7cwDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJR3JvdXA3LUNBMB4XDTI1MDkyMzA4Mzk1MVoXDTI2MDky
+MzA4Mzk1MVowFDESMBAGA1UEAwwJR3JvdXA3LUNBMIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEAqpzWrcvMcO/WRZWglzSQbPcd3NH413rKygadil4X131D
+JyhYA94sf49lt2URb65Bx5hxXbD8MkblE73XI3YEgUmFo44bSvAfPNbFWifbniX0
+hvyKRKlRoHYnI/nrmSMEH1B6K3qCL7VPYp5kgqSTzcl3Gr3dQs2lpgQdMSsjKcWL
+27H/rzs3+r+N0Sa1PaMHUYWJR/jCJ+lnKc+gPCV11pCpiek5WzNZSHZsxbdOxNZr
+w+gYddLL/dfjzNDgYy8pKOh7sb4FjxmBxUOOz/PURC3j6ldsSOyFYLiGBXC6/IzG
+Ro1TnD6sGerER5ppEjkJ0erz4ZAiXF1Z2148TIEq3QIDAQABo1MwUTAdBgNVHQ4E
+FgQUvWGr9nk/JagXcb+uh4Xa7lT0oZwwHwYDVR0jBBgwFoAUvWGr9nk/JagXcb+u
+h4Xa7lT0oZwwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAkFlK
+l4Jj+6xgywNPTJkzoAqry/nuUCIzGgq410QI7SLdGlRgcaO2+gbGMsrq3lOS8TFZ
+04J2V9ZxFuS+V1P9fgyI74HKMk0TgMzWrHbyZdlkQLuvddvRUxIHoXZca1UEsdKv
+lmr6TYAG8sJ/azqxlrBqYBZX8xKXwuoGZsPmSKbHlCy8hjEmhzj1aSppssw38yFi
+d7NHWduYeFe/C1GkOKyQvNVtgdJAyRXG8sS61SbunEtAc000QDdh1++WkZjFI6L6
+OoTM9wMpEyy2RtTJnh7Lh3LBHwczgx3km0cVezqsEG2RjwNW6pz3oTMv1dDvafVw
+74fT9nbzv85jyPF17w==
+-----END CERTIFICATE-----
+)EOF";
+
+// client.crt
+static const char client_cert[] PROGMEM = R"EOF(
+-----BEGIN CERTIFICATE-----
+MIIC/TCCAeWgAwIBAgIUVzbm3oCFca9X++YC2sZi+spe1eYwDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJR3JvdXA3LUNBMB4XDTI1MDkzMDEyMjIxN1oXDTI2MDkz
+MDEyMjIxN1owGTEXMBUGA1UEAwwOZXNwODI2Ni1jbGllbnQwggEiMA0GCSqGSIb3
+DQEBAQUAA4IBDwAwggEKAoIBAQCdvZgZqAbN23647hA0O4aW0lOIOSXyDo6w7Otg
+Dy9fn0QH93h4TvQZbz4E9l8V+NfkZu68V/SwM0epm1Y28whtiTVmhNLyvTFmDZ5R
+00S1hhP0em47T4G5iCiUQHXQ7nKku3soA6HXnAVNgnk04pNwXqTm281d12UkP1pQ
+WkY4RyZt6Q9qDbdekfXE+Kr1IZqWG5MDJL2GSO/Ri/ACK8lNt6w772+BBbjfIELY
+CE5Ff8XT54VBJTl3J8U0oEf3mFaHicUwxbyjRAjpSSEcOpuwuGVAsGzHklaIlrnL
+rsRWneU4zJ5/o4kL4jMme285cQ24wuqJkVhhTpFWvDWOBqK5AgMBAAGjQjBAMB0G
+A1UdDgQWBBQcoNB1Iq7B+94t21D/2FQ0+tyWJzAfBgNVHSMEGDAWgBS9Yav2eT8l
+qBdxv66HhdruVPShnDANBgkqhkiG9w0BAQsFAAOCAQEAJAw07KzMoUu+SKi8ClYy
+KFReU7hc6ZmVOsMgnwLhbvBpPio/siQ6kZPmRaWsPLQP35cO2VaQ5twgLR5gQf9u
+LgVhGgPzJZddERox8E1XKWuDCS6a3TuIRNvmTm1dOm+EIiMHJCobNaFv+VJM1Bu6
+lDQzPEE7uf373XFFkhbUeOLWYJug1UUoNf3ZYL/3aAoVyjCBe97dZVDBzJlUtATl
+V2gT6B9fPj93Ru5zmlc6UfWKr5PdOM2mY46f4KPE8xaPVF3rAda9IwUnHAIFlt4q
+Zj8lQoVh4Ov9fVHZ39RmHvsUn3iHvtojKLJke/yyyS06RVJNQpatJv4c6R8aG557
+DQ==
+-----END CERTIFICATE-----
+)EOF";
+
+// client_key.pem
+static const char client_key[] PROGMEM = R"EOF(
+-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCdvZgZqAbN2364
+7hA0O4aW0lOIOSXyDo6w7OtgDy9fn0QH93h4TvQZbz4E9l8V+NfkZu68V/SwM0ep
+m1Y28whtiTVmhNLyvTFmDZ5R00S1hhP0em47T4G5iCiUQHXQ7nKku3soA6HXnAVN
+gnk04pNwXqTm281d12UkP1pQWkY4RyZt6Q9qDbdekfXE+Kr1IZqWG5MDJL2GSO/R
+i/ACK8lNt6w772+BBbjfIELYCE5Ff8XT54VBJTl3J8U0oEf3mFaHicUwxbyjRAjp
+SSEcOpuwuGVAsGzHklaIlrnLrsRWneU4zJ5/o4kL4jMme285cQ24wuqJkVhhTpFW
+vDWOBqK5AgMBAAECggEABBWbJRXsrYL7QZIDfXtpmUk9/w3eGZ85dWNrFv2Jqt06
+k3C7r995KAPxVuBOFxPukNQpUXCUbhq5JoSBIN2Ijd/dcBJCIpArdxKk80Yyy3b6
+wwwHrkA5UhAlyddEnbR2POWls0QVz5mzVEiWYhwi+HLGQbvhB1F68FYgx5TGKEdF
+RFizclwiD2uCYvrtOxwzp5IXAmDd3UAcUL8L0FSfd5gk4j93Kzuh+f3ONSu5sGRB
+3zLCLBD6JYZA45Ddcjli3RbiuNgnVANrkJyQAUCs3OjH5VLkObH+EI6m/Xk34sJs
+6svdZrwRPAPwYFhj1jb5ctJJrisAdytPRfe2uP++UQKBgQDUz843Q3RCKG0ujQxA
+LLoSf+iC58B5Ys5+UxV4U4VPGnWsQn396/ETelP1AXXpoHfddl9ErRm+sH+f/L3g
+A85gqhOVRXPaySyXf8JCa4yZYbqOm/i/buxLJdgvsvQc4d0wK5BDzstcFDoTUKxj
+Key5d6pB9uWEkfoRd3hYM5q7aQKBgQC9wK5taNIHdeIgySivPeH+qGgwzdNGE2cy
+8N2VIxQOV3JtvW/Y2j9jmDXxoTQL1Zvo+bnndctLiDKgnBw1Q1kOE0FaOBZzE/b7
+8HAKkuIZuqaybY+FyICROiSun31LgU1uZdQjVgOCDssonHlTcD07P7jIFXTjeshp
+RumyvcxS0QKBgQCmjIOdKINiC3V3SxfdWaO+OrBjUrCFz1g/8RIKe4MHJ3QUfm1Q
+PkkLr17pjl0TnGxyu+NPQhG19TfMo+aN3Sy05iYxWouTHIJzhp8nkDgXCi8Q0Oxa
+FZuELHgGzIzT1chfnJhpGPx6cbIJz8c6TGNhu09aFLoHiJ8m8FMU5D4ikQKBgAVZ
+wZFkO0fqkw3JnlQSsqSzqvx1UVfQhEBzekwSSSZ+YMOna9f5j4AHcr31hbovs83F
+/PAB6lGe7Y6J2GHIHGLBOD6LBlcIYRaJmR8zNRz0nm65mCp1lOqDcTVbWfUfGEfc
+pza33jF0qVXj06f+qjtZeKRrtngTpkMRtNVNdM2BAoGAM3MkOvXzTksBO1SZ35kz
+a1H7L8+8Armv7eWCSjIDUOf8c6lG1205w2JDnk2rYYaXMPKWjx73S6MJgC5Qcb2U
+62NHBQidBmQ5NvjvRaXMpq8Kaxjv0ZodeuiE7zrUnPaqrfjDMll+860vDzUrHqDU
+S7ZAaILOOvC3QrHYeX3KFN0=
+-----END PRIVATE KEY-----
+)EOF";
+
+// mTLS setup
+void setupCertificates() {
+  BearSSL::X509List *caCert = new BearSSL::X509List(ca_cert);
+  espClient.setTrustAnchors(caCert);
+  
+  BearSSL::X509List *clientCert = new BearSSL::X509List(client_cert);
+  BearSSL::PrivateKey *privateKey = new BearSSL::PrivateKey(client_key);
+  espClient.setClientRSACert(clientCert, privateKey);
+
+  configTime(3 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+}
+
+// ===== Pins =====
+const int PIR_In = 2;
+const int LDR_PIN = A0;
+const int BLUELED = 0;
+const int GREENLED = 4;
+
+// ===== Configurable motion timeout (ms) =====
+unsigned long MOTION_TIMEOUT = 10000;
+
+// ===== State =====
+bool isBlueLedOn = false;
+bool isGreenLedOn = false;
+bool prevBlueLedOn = false;
+bool prevGreenLedOn = false;
+String room1Mode = "AUTO";
+String room2Mode = "AUTO";
+unsigned long lastMotionTime = 0;
+
+CTR<AES128> aesCtr;
+const int LDR_THRESHOLD = 100;
+
+// ===== WiFi =====
+void setupWiFi() {
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) delay(250);
+}
+
+// ===== Checksum Authentication =====
+uint32_t calculateChecksum(const uint8_t* data, size_t dataLen) {
+  uint32_t checksum = 0;
+  for (size_t i = 0; i < dataLen; i++) {
+    checksum += data[i];
+  }
+  return checksum;
+}
+
+// ===== Encrypt + Checksum + Publish =====
+void publishData() {
+  // Read LDR value for accurate ldrState
+  int ldrValue = analogRead(LDR_PIN);
+  bool isBright = (ldrValue > LDR_THRESHOLD);
+  
+  StaticJsonDocument<256> doc;
+  doc["R1"]["roomName"] = "ROOM1";
+  doc["R1"]["state"] = isBlueLedOn ? "ON" : "OFF";
+  doc["R1"]["ldrState"] = isBright ? "BRIGHT" : "DARK";  // Fixed: based on actual LDR reading
+  doc["R1"]["mode"] = room1Mode;
+
+  doc["R2"]["roomName"] = "ROOM2";
+  doc["R2"]["state"] = isGreenLedOn ? "ON" : "OFF";
+  doc["R2"]["ldrState"] = isBright ? "BRIGHT" : "DARK";  // Fixed: based on actual LDR reading
+  doc["R2"]["mode"] = room2Mode;
+
+  // Serialize JSON
+  String jsonStr;
+  serializeJson(doc, jsonStr);
+  size_t plainLen = jsonStr.length();
+  uint8_t plain[plainLen];
+  memcpy(plain, jsonStr.c_str(), plainLen);
+
+  Serial.print("Plaintext: ");
+  Serial.println(jsonStr);
+
+  // Generate random IV
+  uint8_t iv[16];
+  for (int i = 0; i < sizeof(iv); i++) iv[i] = random(0, 256);
+
+  // AES-CTR encrypt
+  aesCtr.clear();
+  aesCtr.setKey(aesKey, sizeof(aesKey));
+  aesCtr.setIV(iv, sizeof(iv));
+  uint8_t cipher[plainLen];
+  aesCtr.encrypt(cipher, plain, plainLen);
+
+  // Calculate GOAT checksum (IV + ciphertext)
+  uint32_t checksum = calculateChecksum(iv, 16);
+  checksum += calculateChecksum(cipher, plainLen);
+
+  // Build final payload: IV (16) + ciphertext (plainLen) + Checksum (4)
+  size_t payloadLen = 16 + plainLen + 4;
+  uint8_t* payload = (uint8_t*)malloc(payloadLen);
+  memcpy(payload, iv, 16);
+  memcpy(payload + 16, cipher, plainLen);
+  memcpy(payload + 16 + plainLen, &checksum, 4);
+
+  // Publish
+  client.publish("group7/data", payload, payloadLen);
+  free(payload);
+
+  Serial.println("=======================");
+}
+
+void callback(char* topic, byte* payload, unsigned int length) {
+   Serial.printf("Received MQTT message on topic: %s\n", topic); 
+  if (length < 20) return;
+
+  // Split packet
+  uint8_t iv[16];
+  memcpy(iv, payload, 16);
+  uint32_t receivedChecksum;
+  memcpy(&receivedChecksum, payload + length - 4, 4);
+  size_t cipherLen = length - 20;
+  uint8_t cipher[cipherLen];
+  memcpy(cipher, payload + 16, cipherLen);
+
+  uint32_t calc = calculateChecksum(iv,16)+calculateChecksum(cipher,cipherLen);
+  if (calc != receivedChecksum) {
+    Serial.println("Checksum mismatch");
+    return;
+  }
+
+  CTR<AES128> aesCtr;
+  aesCtr.clear();
+  aesCtr.setKey(aesKey, sizeof(aesKey));
+  aesCtr.setIV(iv, sizeof(iv));
+  uint8_t plain[cipherLen + 1];
+  aesCtr.decrypt(plain, cipher, cipherLen);
+  plain[cipherLen] = '\0';
+
+  DynamicJsonDocument doc(128);
+  if (deserializeJson(doc, (char*)plain)) {
+    Serial.println("JSON parse failed");
+    return;
+  }
+
+  Serial.printf("Raw decrypted string: %s\n", plain);
+  Serial.printf("Decrypted string length: %d\n", strlen((char*)plain));
+
+  const char* room  = doc["roomName"];
+  const char* state = doc["state"];
+  String mode = doc["mode"] | "unchanged";
+
+  Serial.printf("Received command - Room: %s, State: %s, Mode: %s\n", 
+                room, state, mode ? mode : "unchanged");
+
+  // Update mode if provided
+  if (mode) {
+    if (strcmp(room,"ROOM1")==0) {
+      room1Mode = mode;
+      Serial.println("ROOM1 mode updated to: " + room1Mode);
+    }
+    else if (strcmp(room,"ROOM2")==0) {
+      room2Mode = mode;
+      Serial.println("ROOM2 mode updated to: " + room2Mode);
+    }
+  }
+
+  // 🔥 CRITICAL FIX: Apply state changes based on current mode (after potential mode update)
+  if (strcmp(room,"ROOM1")==0) {
+    if (room1Mode == "MANUAL" && state) {
+      // Manual mode: respect the commanded state
+      isBlueLedOn = (strcmp(state,"ON")==0);
+      digitalWrite(BLUELED, isBlueLedOn ? HIGH : LOW);
+      Serial.println("ROOM1 - Setting LED: " + String(isBlueLedOn ? "ON" : "OFF"));
+    }
+    // In AUTO mode, state changes will be handled in main loop
+  } 
+  else if (strcmp(room,"ROOM2")==0) {
+    if (room2Mode == "MANUAL" && state) {
+      // Manual mode: respect the commanded state
+      isGreenLedOn = (strcmp(state,"ON")==0);
+      digitalWrite(GREENLED, isGreenLedOn ? HIGH : LOW);
+      Serial.println("ROOM2 - Setting LED: " + String(isGreenLedOn ? "ON" : "OFF"));
+    }
+    // In AUTO mode, state changes will be handled in main loop
+  }
+
+  // Always publish after receiving a command to confirm current state
+  publishData();
+}
+
+// ===== MQTT Connect =====
+void reconnect() {
+  while (!client.connected()) {
+    if (client.connect("ESP8266Client", mqttUser, mqttPass)) {
+      Serial.println("MQTT Connected!");
+      client.subscribe("group7/cmd/ROOM1");
+      client.subscribe("group7/cmd/ROOM2");
+    } else {
+      delay(2000);
+    }
+  }
+}
+
+// ===== Setup =====
+void setup() {
+  Serial.begin(115200);
+  Serial.println();
+  Serial.println("Starting ESP8266...");
+  
+  pinMode(BLUELED, OUTPUT);
+  pinMode(GREENLED, OUTPUT);
+  pinMode(PIR_In, INPUT);
+
+  Serial.println("Setting up WiFi...");
+  setupWiFi();
+
+  Serial.println("Setting up certificates...");
+  setupCertificates();
+
+  Serial.println("Setting up MQTT...");
+  Serial.print("Server: ");
+  Serial.print(mqttServer);
+  Serial.print(":");
+  Serial.println(mqttPort);
+  
+  client.setServer(mqttServer, mqttPort);
+  Serial.println("✅ MQTT client configured");
+  
+  client.setCallback(callback);
+  Serial.println("✅ Callback set");
+  
+  // Test connection immediately with timeout
+  Serial.println("Testing MQTT connection...");
+  unsigned long startTime = millis();
+  if (client.connect("ESP8266Client", mqttUser, mqttPass)) {
+    Serial.println("✅ MQTT Connected in setup!");
+    client.subscribe("group7/cmd/ROOM1");
+    client.subscribe("group7/cmd/ROOM2");
+    Serial.println("✅ Subscribed to topics");
+    
+    // Send initial data
+    publishData();
+  } else {
+    Serial.print("❌ MQTT connection failed in setup, rc=");
+    Serial.println(client.state());
+    Serial.println("Will retry in loop...");
+  }
+  
+  Serial.print("✅ Setup complete in ");
+  Serial.print(millis() - startTime);
+  Serial.println(" ms");
+}
+
+// ===== Loop =====
+void loop() {
+  if (!client.connected()) reconnect();
+  client.loop();
+
+  // Sensor readings
+  int ldrValue = analogRead(LDR_PIN);
+  bool isBright = (ldrValue > LDR_THRESHOLD);
+  bool motion = digitalRead(PIR_In) == HIGH;
+
+  if (motion) {
+    lastMotionTime = millis();
+  }
+
+  bool recentMotion = (millis() - lastMotionTime) < MOTION_TIMEOUT;
+
+  // Handle AUTO mode logic - only if in AUTO mode
+  if (room1Mode == "AUTO") {
+    bool newBlueState = !isBright;  // Room1: Light on when dark
+    if (newBlueState != isBlueLedOn) {
+      isBlueLedOn = newBlueState;
+      digitalWrite(BLUELED, isBlueLedOn ? HIGH : LOW);
+      Serial.println("ROOM1 AUTO - LED: " + String(isBlueLedOn ? "ON" : "OFF"));
+    }
+  }
+  
+  if (room2Mode == "AUTO") {
+    bool newGreenState = !isBright && recentMotion;  // Room2: Light on when dark AND motion detected
+    if (newGreenState != isGreenLedOn) {
+      isGreenLedOn = newGreenState;
+      digitalWrite(GREENLED, isGreenLedOn ? HIGH : LOW);
+      Serial.println("ROOM2 AUTO - LED: " + String(isGreenLedOn ? "ON" : "OFF"));
+    }
+  }
+
+  // Publish on change
+  if (isBlueLedOn != prevBlueLedOn || isGreenLedOn != prevGreenLedOn) {
+    publishData();
+    prevBlueLedOn = isBlueLedOn;
+    prevGreenLedOn = isGreenLedOn;
+  }
+
+  delay(1000);
+}

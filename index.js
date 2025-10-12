@@ -1,34 +1,40 @@
 const express = require('express');
 const cors = require('cors');
-const bcrypt = require('bcrypt');
-const jwt = require('jsonwebtoken');
+// const bcrypt = require('bcrypt');
+// const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const mqtt = require('mqtt');
+const fs = require('fs');
+const path = require('path');
+const { initMernAccess } = require("mern-access");
+const { mqttClient } = require("./mqtt-client");
+const config = require("./auth.config");
 
-const app = express();
+const { handleMqttMessage } = require('./controllers/mqtt');
+
+require('dotenv').config();
+
 const PORT = process.env.PORT || 3000;
 
-const mqttClient = mqtt.connect('mqtt://test.mosquitto.org');
+(async () => {
+  try {
+    await mongoose.connect(process.env.MONGODB_URI);
+    console.log("✅ Connected to MongoDB");
 
-mqttClient.on('connect', () => {
-    console.log('Connected to MQTT broker');
-    mqttClient.subscribe('group7/blueled');
-    mqttClient.subscribe('group7/greenled');
-});
+    const { router, protect } = initMernAccess(config);
 
-mqttClient.on('message', (topic, message) => {
-    const ledState = message.toString(); 
+    const app = express();
+    app.use(cors());
+    app.use(express.json());
 
-    switch (topic) {
-        case 'group7/blueled':
-            console.log(`Blue LED is ${ledState}`);
-            break;
-        case 'group7/greenled':
-            console.log(`Green LED is ${ledState}`);
-            break;
-    }
-});
+    app.use("/auth", router);
+    app.use("/", protect, require("./routes/room"));
 
-app.listen(PORT, () => {
-    console.log(`Server is running on port ${PORT}`);
-});
+    mqttClient.on("message", handleMqttMessage);
+
+    app.listen(PORT, () => console.log(`Server is running on port ${PORT}`));
+
+  } catch (error) {
+    console.error("Error:", error);
+  }
+})();
